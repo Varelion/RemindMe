@@ -9,6 +9,13 @@ pub enum ScheduleType {
     AtTimeOfDay, // "at 7:00AM"
 }
 
+/// A move one place back or forward: a board column, a calendar month.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Back,
+    Forward,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ChecklistItem {
     pub text: String,

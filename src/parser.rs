@@ -481,6 +481,25 @@ pub fn parse_repeat_interval_to_seconds(s: &str) -> Result<i32, String> {
     Ok(seconds)
 }
 
+/// A whole-text date with no time: "Friday", "tomorrow", "Oct 24", "2026-10-24".
+/// A date without a year means its next occurrence, today included.
+pub fn parse_due_date(s: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let mut rest = s.to_string();
+    let d = extract_date(&mut rest, today)?;
+
+    // Anything left over ("Friday 6pm", "Oct 24 for Sam") is not just a date.
+    if !rest.replace(',', "").trim().is_empty() {
+        return None;
+    }
+
+    if d.year != 0 {
+        return NaiveDate::from_ymd_opt(d.year, d.month, d.day);
+    }
+    (0..=8).find_map(|i| {
+        NaiveDate::from_ymd_opt(today.year() + i, d.month, d.day).filter(|date| *date >= today)
+    })
+}
+
 fn extract_date_probe(s: &str, today: NaiveDate) -> bool {
     extract_date(&mut s.to_string(), today).is_some()
 }

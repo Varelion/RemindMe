@@ -141,6 +141,12 @@ pub enum ButtonKind {
     RowDanger,
     Board,
     BoardChecked,
+    /// A tab in the strip under the board; `TabSelected` is the open one.
+    Tab,
+    TabSelected,
+    /// A calendar day cell; `DayPicked` is the day whose items are listed.
+    Day,
+    DayPicked,
 }
 
 pub fn button_style(
@@ -199,6 +205,26 @@ pub fn button_style(
                 Color::TRANSPARENT,
             ),
             ButtonKind::BoardChecked => (p.board_raised, p.board_text, p.board_muted),
+            ButtonKind::Tab => {
+                if hovered || pressed {
+                    (p.surface_alt, p.text, p.border)
+                } else {
+                    (Color::TRANSPARENT, p.muted, Color::TRANSPARENT)
+                }
+            }
+            ButtonKind::TabSelected => (p.surface, p.text, p.border),
+            ButtonKind::Day => (
+                if pressed {
+                    p.rule
+                } else if hovered {
+                    p.surface_alt
+                } else {
+                    p.surface
+                },
+                p.text,
+                p.rule,
+            ),
+            ButtonKind::DayPicked => (p.surface_alt, p.text, p.focus),
         };
         button::Style {
             background: Some(Background::Color(bg)),
@@ -270,6 +296,53 @@ pub fn checkbox_style(
             ),
             text_color: Some(if muted_label { p.muted } else { p.text }),
         }
+    }
+}
+
+/// A checkbox on navy (the overlay): white tick box, Board Slate edge at rest.
+pub fn board_checkbox_style(p: Palette) -> impl Fn(&Theme, checkbox::Status) -> checkbox::Style {
+    move |_, status| {
+        let (checked, hovered) = match status {
+            checkbox::Status::Active { is_checked } => (is_checked, false),
+            checkbox::Status::Hovered { is_checked } => (is_checked, true),
+            checkbox::Status::Disabled { is_checked } => (is_checked, false),
+        };
+        checkbox::Style {
+            background: Background::Color(if checked {
+                p.board_text
+            } else {
+                Color::TRANSPARENT
+            }),
+            icon_color: p.board,
+            border: border(
+                if hovered || checked {
+                    p.board_text
+                } else {
+                    p.board_muted
+                },
+                3.0,
+            ),
+            text_color: Some(p.board_text),
+        }
+    }
+}
+
+/// A text box on navy (the overlay). Focus is amber on the board, as for board buttons.
+pub fn board_input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_, status| text_input::Style {
+        background: Background::Color(p.board_raised),
+        border: border(
+            if matches!(status, text_input::Status::Focused { .. }) {
+                p.accent
+            } else {
+                p.board_raised
+            },
+            6.0,
+        ),
+        icon: p.board_muted,
+        placeholder: p.board_muted,
+        value: p.board_text,
+        selection: Color { a: 0.35, ..p.focus },
     }
 }
 

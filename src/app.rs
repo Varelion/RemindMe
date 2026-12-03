@@ -6,7 +6,7 @@ use crate::flap::Flap;
 use crate::platform::{self, External};
 use crate::theme::{self as th, ButtonKind, Palette, pt};
 use crate::updater::{self, CheckResult};
-use chrono::{DateTime, Local, Timelike};
+use chrono::{DateTime, Local, NaiveDate, Timelike};
 use iced::widget::{
     Column, button, checkbox, column, container, mouse_area, opaque, responsive, rich_text, row,
     scrollable, space, span, stack, text, text_editor, text_input, toggler,
@@ -21,16 +21,27 @@ use remindme::model::{ChecklistItem, Reminder, ScheduleType, new_id};
 use remindme::parser;
 use remindme::schedule::{self as sched, SHORT_REPEAT_WARNING_SECONDS};
 use remindme::store::{ReminderStore, documents_app_dir};
+use remindme::text_fit::elide_to_lines;
 use remindme::time_format::{self as tf, hm};
+use remindme::todo::TodoStore;
 use remindme::update::UpdateAsset;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+mod month;
+mod overlay_todos;
+mod todos;
+
+use month::CalendarMsg;
+use todos::TodoMsg;
 
 const MAIN_SIZE: Size = Size::new(1020.0, 700.0);
 const MAIN_MIN: Size = Size::new(780.0, 520.0);
 const POPUP_SIZE: Size = Size::new(560.0, 330.0);
 const OVERLAY_WIDTH: f32 = 280.0;
 const OVERLAY_MAX_ROWS: usize = 6;
+/// The Snooze / Done line under a due overlay row.
+const OVERLAY_ACTIONS_H: f32 = 26.0;
 const COMPLETED_PREVIEW_COUNT: usize = 2;
 const COL_TIME: f32 = 112.0;
 const COL_REPEATS: f32 = 168.0;
@@ -66,6 +77,44 @@ pub struct App {
     /// A save error that arrived while a dialog was open; shown once it closes.
     pending_save_error: Option<String>,
     update_busy: bool,
+    tab: Tab,
+    todos: TodoStore,
+    todo_input: String,
+    todo_error: Option<String>,
+    overlay_todo_input: String,
+    /// First day of the month the calendar shows.
+    month: NaiveDate,
+    /// The calendar day whose items are listed beside the grid.
+    picked_day: NaiveDate,
+}
+
+/// The views under the board. The board itself always shows the next reminder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Reminders,
+    Todos,
+    Board,
+    Calendar,
+}
+
+impl Tab {
+    const ALL: [Tab; 4] = [Tab::Reminders, Tab::Todos, Tab::Board, Tab::Calendar];
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Reminders => "Reminders",
+            Tab::Todos => "To-do",
+            Tab::Board => "Board",
+            Tab::Calendar => "Calendar",
+        }
+    }
+}
+
+/// How a due reminder is answered from the overlay, as with the popup's buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    Done,
+    Snooze,
 }
 
 struct Popup {
@@ -91,6 +140,11 @@ enum Modal {
     ConfirmDelete {
         id: String,
         title: String,
+    },
+    /// One to-do, or every finished one ("Clear done").
+    ConfirmTodoDelete {
+        ids: Vec<String>,
+        what: String,
     },
     ConfirmShortRepeat {
         reminder: Reminder,
@@ -161,6 +215,10 @@ pub enum Message {
     UpdateDownloaded(bool, Result<PathBuf, String>),
     InstallConfirmed,
     OpenUrl(String),
+    SelectTab(Tab),
+    Todo(TodoMsg),
+    Calendar(CalendarMsg),
+    OverlayFinish(String, Finish),
 }
 
 /// Runs `f` on a detached thread. Not `spawn_blocking`: dropping the tokio runtime at quit waits
@@ -177,6 +235,9 @@ impl App {
     pub fn boot(has_tray: bool) -> (Self, Task<Message>) {
         let mut store = ReminderStore::new();
         let load_error = store.load().err();
+        let mut todos = TodoStore::new();
+        let todo_load_error = todos.load().err();
+        let today = Local::now().date_naive();
         let greetings = documents_app_dir()
             .map(|d| greetings::load(&d))
             .unwrap_or_else(greetings::defaults);
@@ -201,14 +262,28 @@ impl App {
             flap: Flap::default(),
             completed_collapsed: true,
             more_open: false,
-            modal: load_error.map(|body| Modal::Message {
-                title: "Couldn't load reminders".into(),
-                body,
-            }),
+            modal: load_error
+                .map(|body| Modal::Message {
+                    title: "Couldn't load reminders".into(),
+                    body,
+                })
+                .or_else(|| {
+                    todo_load_error.map(|body| Modal::Message {
+                        title: "Couldn't load to-dos".into(),
+                        body,
+                    })
+                }),
             has_tray,
             save_error_shown: false,
             pending_save_error: None,
             update_busy: false,
+            tab: Tab::Reminders,
+            todos,
+            todo_input: String::new(),
+            todo_error: None,
+            overlay_todo_input: String::new(),
+            month: remindme::calendar::month_start(today),
+            picked_day: today,
         };
         app.refresh_greeting();
         app.refresh_flap();
@@ -429,6 +504,19 @@ impl App {
         edit::finish_reminder(&mut self.store, &p.reminder_id, done, Local::now());
         self.queue.retain(|q| *q != p.reminder_id);
         Task::batch([window::close(p.window), self.commit()])
+    }
+
+    /// Done or Snooze from the overlay: closes the reminder's popup if it's showing, so the
+    /// two never answer the same due time twice.
+    fn finish_from_overlay(&mut self, id: &str, how: Finish) -> Task<Message> {
+        let done = how == Finish::Done;
+        if self.popup.as_ref().is_some_and(|p| p.reminder_id == id) {
+            return self.finish_popup(done);
+        }
+
+        edit::finish_reminder(&mut self.store, id, done, Local::now());
+        self.queue.retain(|q| q != id);
+        self.commit()
     }
 
     // ---------- update ----------
@@ -748,6 +836,17 @@ impl App {
                 self.modal = None;
                 platform::open_url(&url);
             }
+            Message::SelectTab(tab) => {
+                self.tab = tab;
+                return self.focus_tab_input();
+            }
+            // The overlay lists to-dos too, so it's resized to fit after any change.
+            Message::Todo(m) => {
+                let task = self.on_todo(m);
+                return Task::batch([task, self.resize_overlay()]);
+            }
+            Message::Calendar(m) => self.on_calendar(m),
+            Message::OverlayFinish(id, how) => return self.finish_from_overlay(&id, how),
         }
         Task::none()
     }
@@ -912,7 +1011,12 @@ impl App {
         // Tiling window managers squeeze the window below its minimum size; lay out for that.
         let content = responsive(move |size| {
             let compact = size.width < COMPACT_WIDTH;
-            column![self.board_view(compact), self.body_view(compact)].into()
+            column![
+                self.board_view(compact),
+                self.tab_bar(),
+                self.tab_body(compact)
+            ]
+            .into()
         });
         let mut layers = stack![content].width(Length::Fill).height(Length::Fill);
         if self.more_open {
@@ -1086,6 +1190,52 @@ impl App {
             .width(Length::Fill)
             .style(th::panel(p.board, None, 0.0))
             .into()
+    }
+
+    fn tab_bar(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let tabs = Tab::ALL.into_iter().map(|t| {
+            let kind = if t == self.tab {
+                ButtonKind::TabSelected
+            } else {
+                ButtonKind::Tab
+            };
+            button(text(t.label()).size(pt(10.0)))
+                .padding([6, 14])
+                .style(th::button_style(p, kind))
+                .on_press(Message::SelectTab(t))
+                .into()
+        });
+        container(row(tabs).spacing(4))
+            .padding(Padding {
+                top: 12.0,
+                right: 20.0,
+                bottom: 0.0,
+                left: 20.0,
+            })
+            .into()
+    }
+
+    fn tab_body(&self, compact: bool) -> Element<'_, Message> {
+        let content = match self.tab {
+            Tab::Reminders => return self.body_view(compact),
+            Tab::Todos => self.todo_list_view(),
+            Tab::Board => self.kanban_view(),
+            Tab::Calendar => self.calendar_view(compact),
+        };
+        container(content)
+            .padding([16, 20])
+            .height(Length::Fill)
+            .into()
+    }
+
+    /// Focuses the text box of the open tab, if it has one.
+    fn focus_tab_input(&self) -> Task<Message> {
+        match self.tab {
+            Tab::Reminders => text_input_focus(),
+            Tab::Todos | Tab::Board => todos::input_focus(),
+            Tab::Calendar => Task::none(),
+        }
     }
 
     fn body_view(&self, compact: bool) -> Element<'_, Message> {
@@ -1449,6 +1599,13 @@ impl App {
             ]
             .spacing(14)
             .into(),
+            Modal::ConfirmTodoDelete { what, .. } => column![
+                heading("Delete to-do"),
+                text(format!("Delete {what}? This can't be undone.")),
+                buttons(vec![btn("Cancel", ButtonKind::Normal, Message::CloseModal).into(), btn("Delete", ButtonKind::Primary, Message::Todo(TodoMsg::DeleteConfirmed)).into()]),
+            ]
+            .spacing(14)
+            .into(),
             Modal::ConfirmShortRepeat { reminder, source } => column![
                 heading("Very short repeating interval"),
                 text(format!(
@@ -1658,21 +1815,35 @@ impl App {
         base + if r.checklist.is_empty() { 0.0 } else { 15.0 }
     }
 
+    /// Extra height for the Snooze / Done line a due row carries.
+    fn overlay_actions_height(&self, r: &Reminder) -> f32 {
+        if r.next <= self.now {
+            OVERLAY_ACTIONS_H
+        } else {
+            0.0
+        }
+    }
+
     /// Exact height of the overlay's content, so the window hugs its rows.
     fn overlay_content_height(&self) -> f32 {
+        let todos = self.overlay_todos_height();
         if self.store.active().next().is_none() {
-            return 44.0;
+            return 44.0 + todos;
         }
         let rows: f32 = self
             .overlay_rows()
-            .map(|(i, r)| Self::overlay_row_height(r, i == 0) + if i > 0 { 1.0 } else { 0.0 })
+            .map(|(i, r)| {
+                Self::overlay_row_height(r, i == 0)
+                    + self.overlay_actions_height(r)
+                    + if i > 0 { 1.0 } else { 0.0 }
+            })
             .sum();
         let more = if self.store.active().count() > OVERLAY_MAX_ROWS {
             26.0
         } else {
             0.0
         };
-        rows + more + 6.0
+        rows + more + 6.0 + todos
     }
 
     fn overlay_view(&self) -> Element<'_, Message> {
@@ -1707,8 +1878,9 @@ impl App {
                 title
             };
             // The next reminder gets two lines; others are one line, ellipsized.
-            let lines = if is_next { 2.0 } else { 1.0 };
-            let title = elide(&title, (title_w / (title_px * 0.55) * lines) as usize);
+            // Wrapped here, not by the widget, so a long word can't push it onto a third line.
+            let lines = if is_next { 2 } else { 1 };
+            let title = elide_to_lines(&title, (title_w / (title_px * 0.55)) as usize, lines);
             let timer_px = if is_next { 21.0 } else { 15.0 };
             let timer = fit_overlay_countdown((r.next - self.now).num_seconds(), timer_w, timer_px);
             let mut cell = column![
@@ -1731,9 +1903,31 @@ impl App {
             if !r.checklist.is_empty() {
                 cell = cell.push(meta(sched::subtask_progress_text(r)));
             }
+
+            // Due rows answer like the popup. Not before: Snooze would pull a reminder earlier.
+            if r.next <= self.now {
+                let answer = |label: &'static str, kind: ButtonKind, how: Finish| {
+                    button(text(label).size(pt(9.0)))
+                        .padding([2, 10])
+                        .style(th::button_style(p, kind))
+                        .on_press(Message::OverlayFinish(r.id.clone(), how))
+                };
+                cell = cell.push(
+                    container(
+                        row![
+                            space::horizontal(),
+                            answer("Snooze 5 min", ButtonKind::Board, Finish::Snooze),
+                            answer("Done", ButtonKind::BoardChecked, Finish::Done),
+                        ]
+                        .spacing(6),
+                    )
+                    .height(OVERLAY_ACTIONS_H)
+                    .align_y(Alignment::Center),
+                );
+            }
             col = col.push(
                 container(cell)
-                    .height(Self::overlay_row_height(r, is_next))
+                    .height(Self::overlay_row_height(r, is_next) + self.overlay_actions_height(r))
                     .align_y(Alignment::Center),
             );
         }
@@ -1747,6 +1941,7 @@ impl App {
                 .align_y(Alignment::Center),
             );
         }
+        col = col.push(self.overlay_todo_section());
         let panel = container(col)
             .padding([2, 14])
             .width(Length::Fill)
