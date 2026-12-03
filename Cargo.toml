@@ -26,7 +26,8 @@ rand = "0.10"
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 # No "wayland": on Linux it runs through XWayland, where always-on-top, window placement
 # and focus for due popups work; native Wayland forbids all three.
-iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "crisp", "web-colors", "tokio", "linux-theme-detection", "x11", "canvas"] }
+# Software rendering only: the wgpu GPU renderer cost ~110 MB of RAM for driver state alone.
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "web-colors", "tokio", "linux-theme-detection", "x11", "canvas"] }
 tokio = { version = "1", features = ["rt", "time"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 

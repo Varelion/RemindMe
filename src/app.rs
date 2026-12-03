@@ -53,6 +53,8 @@ const COMPACT_WIDTH: f32 = 760.0;
 const INPUT_ID: &str = "reminder-input";
 /// The popup grabs focus when it appears; input aimed at the app the user was in is ignored this long.
 const POPUP_INPUT_GUARD: Duration = Duration::from_millis(1500);
+/// Redraw interval while the countdown flips: about 30 frames a second.
+const FLIP_FRAME: Duration = Duration::from_millis(33);
 
 pub struct App {
     store: ReminderStore,
@@ -961,8 +963,10 @@ impl App {
                 _ => None,
             }),
         ];
+        // A fixed frame rate, not one per vsync: the renderer draws in software, and a
+        // 144 Hz screen would redraw the window 144 times a second during each flip.
         if self.flap.animating(Instant::now()) {
-            subs.push(window::frames().map(|_| Message::Frame));
+            subs.push(time::every(FLIP_FRAME).map(|_| Message::Frame));
         }
         Subscription::batch(subs)
     }
