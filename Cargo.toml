@@ -4,7 +4,7 @@ version = "2.0.4"
 edition = "2024"
 license = "MIT"
 description = "Natural-language desktop reminders with a tray, overlay and due popups"
-repository = "https://github.com/canikou/RemindMe"
+repository = "https://github.com/Varelion/RemindMe"
 
 [lib]
 name = "remindme"

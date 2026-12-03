@@ -62,7 +62,7 @@ This project is an independent work and is not affiliated with or endorsed by th
 
 ## Install
 
-- **Windows:** download `RemindMe-<version>-setup.exe` (or the portable `.zip`) from [Releases](https://github.com/canikou/RemindMe/releases). Upgrading from 1.x keeps your reminders.
+- **Windows:** download `RemindMe-<version>-setup.exe` (or the portable `.zip`) from [Releases](https://github.com/Varelion/RemindMe/releases). Upgrading from 1.x keeps your reminders.
 - **Linux:** download `RemindMe-<version>-x86_64.AppImage`, make it executable (`chmod +x`), and run it. On first run it adds itself to your app menu. Updates replace the AppImage in place.
 
 Linux notes:

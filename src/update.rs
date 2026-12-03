@@ -5,8 +5,8 @@
 use serde_json::Value;
 
 pub const LATEST_RELEASE_API_URL: &str =
-    "https://api.github.com/repos/canikou/RemindMe/releases/latest";
-pub const RELEASES_PAGE_URL: &str = "https://github.com/canikou/RemindMe/releases";
+    "https://api.github.com/repos/Varelion/RemindMe/releases/latest";
+pub const RELEASES_PAGE_URL: &str = "https://github.com/Varelion/RemindMe/releases";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
