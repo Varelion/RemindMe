@@ -243,3 +243,69 @@ fn a_day_lists_reminders_by_time_then_todos() {
     assert_eq!(titles, ["Early", "Late", "Pay rent"]);
     assert_eq!(map[&day][2].kind, EntryKind::Todo(Status::Todo));
 }
+
+// ---- calendar day box and to-do edits ----
+
+#[test]
+fn day_box_with_a_time_adds_a_reminder_on_that_day() {
+    let day = Local::now().date_naive() + Duration::days(2);
+    let now = Local::now();
+    let calendar::DayDraft::Reminder(r) =
+        calendar::parse_day_input("Dentist at 3:30pm", day, now).unwrap()
+    else {
+        panic!("expected a reminder");
+    };
+    assert_eq!(r.title, "Dentist");
+    assert_eq!(r.next, local(day, time(15, 30)));
+    assert!(!r.repeating);
+    assert!(!r.id.is_empty());
+}
+
+#[test]
+fn day_box_without_a_time_adds_a_todo_due_that_day() {
+    let day = date(2026, 12, 4);
+    let now = Local::now();
+    for input in ["Pay rent", "Lunch at Joe's"] {
+        let draft = calendar::parse_day_input(input, day, now).unwrap();
+        assert_eq!(
+            draft,
+            calendar::DayDraft::Todo(TodoDraft {
+                title: input.into(),
+                due: Some(day)
+            })
+        );
+    }
+}
+
+#[test]
+fn day_box_refuses_a_time_already_gone() {
+    let yesterday = Local::now().date_naive() - Duration::days(1);
+    assert!(calendar::parse_day_input("Call at 9am", yesterday, Local::now()).is_err());
+    assert!(calendar::parse_day_input("  ", yesterday, Local::now()).is_err());
+}
+
+#[test]
+fn todo_edit_keeps_status_and_reads_its_own_due_text() {
+    let today = date(2026, 12, 2);
+    let mut s = TodoStore::new();
+    let id = s.add(draft("Pay rent"));
+    s.set_status(&id, Status::Doing);
+
+    // A past due date written by the dialog reads back as the same day, not next year.
+    let field = todo::due_field_text(Some(date(2026, 11, 30)));
+    let edit = todo::parse_todo_edit("  Pay   rent now ", &field, today).unwrap();
+    assert!(s.edit(&id, edit));
+
+    let t = s.find(&id).unwrap();
+    assert_eq!(t.title, "Pay rent now");
+    assert_eq!(t.due, Some(date(2026, 11, 30)));
+    assert_eq!(t.status, Status::Doing);
+}
+
+#[test]
+fn todo_edit_rejects_bad_input() {
+    let today = date(2026, 12, 2);
+    assert!(todo::parse_todo_edit("", "", today).is_err());
+    assert!(todo::parse_todo_edit("Task", "someday", today).is_err());
+    assert_eq!(todo::parse_todo_edit("Task", " ", today).unwrap().due, None);
+}

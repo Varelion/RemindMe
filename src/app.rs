@@ -88,6 +88,9 @@ pub struct App {
     month: NaiveDate,
     /// The calendar day whose items are listed beside the grid.
     picked_day: NaiveDate,
+    /// The calendar's add box, under the picked day's list.
+    day_input: String,
+    day_error: Option<String>,
 }
 
 /// The views under the board. The board itself always shows the next reminder.
@@ -147,6 +150,13 @@ enum Modal {
     ConfirmTodoDelete {
         ids: Vec<String>,
         what: String,
+    },
+    EditTodo {
+        id: String,
+        title: String,
+        /// Free text: empty for no date, else anything the input box understands.
+        due: String,
+        error: Option<String>,
     },
     ConfirmShortRepeat {
         reminder: Reminder,
@@ -286,6 +296,8 @@ impl App {
             overlay_todo_input: String::new(),
             month: remindme::calendar::month_start(today),
             picked_day: today,
+            day_input: String::new(),
+            day_error: None,
         };
         app.refresh_greeting();
         app.refresh_flap();
@@ -847,7 +859,7 @@ impl App {
                 let task = self.on_todo(m);
                 return Task::batch([task, self.resize_overlay()]);
             }
-            Message::Calendar(m) => self.on_calendar(m),
+            Message::Calendar(m) => return self.on_calendar(m),
             Message::OverlayFinish(id, how) => return self.finish_from_overlay(&id, how),
         }
         Task::none()
@@ -1610,6 +1622,19 @@ impl App {
             ]
             .spacing(14)
             .into(),
+            Modal::EditTodo { title, due, error, .. } => {
+                let mut form = column![
+                    heading("Edit to-do"),
+                    row![label("Title"), field("Title", title, |v| Message::Todo(TodoMsg::EditTitle(v)))].align_y(Alignment::Center),
+                    row![label("Due"), field("e.g. Friday, Dec 12 (empty for none)", due, |v| Message::Todo(TodoMsg::EditDue(v)))].align_y(Alignment::Center),
+                ]
+                .spacing(12);
+                if let Some(e) = error {
+                    form = form.push(text(e.clone()).color(p.danger));
+                }
+                form.push(buttons(vec![btn("Cancel", ButtonKind::Normal, Message::CloseModal).into(), btn("Save", ButtonKind::Primary, Message::Todo(TodoMsg::EditSave)).into()]))
+                    .into()
+            }
             Modal::ConfirmShortRepeat { reminder, source } => column![
                 heading("Very short repeating interval"),
                 text(format!(

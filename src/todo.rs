@@ -25,6 +25,7 @@ use std::sync::LazyLock;
 const STORAGE_VERSION: i64 = 1;
 const STORAGE_FILE_NAME: &str = "todos.json";
 const DATE_FORMAT: &str = "%Y-%m-%d";
+const DUE_FIELD_FORMAT: &str = "%b %-d, %Y";
 
 /// "<title> due <date>" or "<title> by <date>".
 static DUE_SUFFIX: LazyLock<Regex> =
@@ -124,6 +125,33 @@ pub fn due_text(due: NaiveDate, today: NaiveDate) -> String {
         2..=6 => format!("Due {}", due.format("%A")),
         _ => format!("Due {date}"),
     }
+}
+
+/// The edit dialog's due field, written with its year so it reads back as the same day:
+/// "Nov 30, 2026". Empty for no date.
+pub fn due_field_text(due: Option<NaiveDate>) -> String {
+    due.map(|d| d.format(DUE_FIELD_FORMAT).to_string())
+        .unwrap_or_default()
+}
+
+/// The edit dialog: title plus a due field that may be empty (no date) or any date
+/// the input box understands ("Friday", "Dec 12", "2026-12-12").
+pub fn parse_todo_edit(title: &str, due: &str, today: NaiveDate) -> Result<TodoDraft, String> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() {
+        return Err("The title is empty.".into());
+    }
+
+    let due = due.trim();
+    if due.is_empty() {
+        return Ok(TodoDraft { title, due: None });
+    }
+    let date = parser::parse_due_date(due, today)
+        .ok_or("Couldn't read that date. Try \"Friday\", \"Dec 12\" or leave it empty.")?;
+    Ok(TodoDraft {
+        title,
+        due: Some(date),
+    })
 }
 
 /// Due today or earlier and not finished.
@@ -231,6 +259,16 @@ impl TodoStore {
             return false;
         };
         self.set_status(id, next)
+    }
+
+    /// New title and due date; status and place in its column stay. False if it's gone.
+    pub fn edit(&mut self, id: &str, draft: TodoDraft) -> bool {
+        let Some(t) = self.items.iter_mut().find(|t| t.id == id) else {
+            return false;
+        };
+        t.title = draft.title;
+        t.due = draft.due;
+        true
     }
 
     pub fn remove(&mut self, ids: &[String]) {

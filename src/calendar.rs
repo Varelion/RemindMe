@@ -8,13 +8,30 @@
 //! ```
 //! A day lists each reminder once (its first time that day) and every to-do due on it.
 
-use crate::model::{Reminder, ScheduleType, Step, local};
-use crate::schedule::{DEFAULT_STEP_SECONDS, next_at_time_from};
-use crate::todo::{Status, Todo};
+use crate::model::{Reminder, ScheduleType, Step, local, new_id};
+use crate::parser::{ParseResult, parse_time_of_day};
+use crate::schedule::{DEFAULT_STEP_SECONDS, next_at_time_from, reminder_from_parse};
+use crate::todo::{Status, Todo, TodoDraft};
 use chrono::{DateTime, Datelike, Duration, Local, Months, NaiveDate, NaiveTime};
+use fancy_regex::Regex;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 const DAYS_PER_WEEK: usize = 7;
+
+/// "<title> at <time>" in the day box: "Dentist at 3pm", "Call at 14:30".
+static AT_TIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(.*\S)\s+at\s+([0-9]{1,2}(?::[0-9]{2})?\s*(?:[ap]m)?)$").expect("valid regex")
+});
+
+/// What the calendar's day box adds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DayDraft {
+    /// "Dentist at 3pm": a one-time reminder at that time on the day.
+    Reminder(Reminder),
+    /// Anything else: a to-do due that day.
+    Todo(TodoDraft),
+}
 
 /// Bounds one reminder's walk through a range, in case a schedule never advances.
 const MAX_DAYS_SCANNED: usize = 400;
@@ -27,6 +44,8 @@ pub enum EntryKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DayEntry {
+    /// The reminder's or to-do's id, for editing it from the calendar.
+    pub id: String,
     /// Reminders have a time; to-dos are due on the day as a whole.
     pub time: Option<NaiveTime>,
     pub title: String,
@@ -135,6 +154,7 @@ pub fn entries_by_day(
     for r in reminders {
         for t in reminder_days(r, from, to) {
             days.entry(t.date_naive()).or_default().push(DayEntry {
+                id: r.id.clone(),
                 time: Some(t.time()),
                 title: r.title.clone(),
                 kind: EntryKind::Reminder,
@@ -150,10 +170,47 @@ pub fn entries_by_day(
             continue;
         };
         days.entry(due).or_default().push(DayEntry {
+            id: t.id.clone(),
             time: None,
             title: t.title.clone(),
             kind: EntryKind::Todo(t.status),
         });
     }
     days
+}
+
+/// Reads the day box. "Dentist at 3pm" is a reminder on `day` (it must still be ahead);
+/// "Pay rent", or "Lunch at Joe's" with no time after "at", is a to-do due that day.
+pub fn parse_day_input(
+    input: &str,
+    day: NaiveDate,
+    now: DateTime<Local>,
+) -> Result<DayDraft, String> {
+    let text = input.trim();
+    if text.is_empty() {
+        return Err("Type a to-do, or a reminder like \"Dentist at 3pm\".".into());
+    }
+
+    let Some(c) = AT_TIME.captures(text).ok().flatten() else {
+        return Ok(DayDraft::Todo(TodoDraft {
+            title: text.to_string(),
+            due: Some(day),
+        }));
+    };
+    let title = c.get(1).map_or("", |m| m.as_str()).trim();
+    let time = parse_time_of_day(c.get(2).map_or("", |m| m.as_str()))?;
+    if local(day, time) <= now {
+        return Err("That time has already passed on this day.".into());
+    }
+
+    // Same path as typed input, so it's stored exactly like "Dentist on Dec 4 3pm".
+    let parsed = ParseResult {
+        title: title.to_string(),
+        time_of_day: Some(time),
+        date: Some(day),
+        ..Default::default()
+    };
+    let mut r = reminder_from_parse(&parsed, now);
+    r.id = new_id();
+    Ok(DayDraft::Reminder(r))
 }

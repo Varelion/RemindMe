@@ -18,7 +18,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Font, Length, Padding, Task};
 use remindme::model::Step;
-use remindme::todo::{self, Status, Todo};
+use remindme::todo::{self, Status, Todo, TodoDraft};
 
 const INPUT_ID: &str = "todo-input";
 const COL_DUE: f32 = 150.0;
@@ -37,6 +37,13 @@ pub enum TodoMsg {
     /// The overlay's own add box, kept apart from the main window's.
     OverlayInput(String),
     OverlayAdd,
+    /// A to-do read elsewhere (the calendar's day box), ready to add.
+    AddDraft(TodoDraft),
+    /// Opens the edit dialog.
+    Edit(String),
+    EditTitle(String),
+    EditDue(String),
+    EditSave,
 }
 
 pub(super) fn input_focus() -> Task<Message> {
@@ -103,8 +110,64 @@ impl App {
                     self.save_todos();
                 }
             }
+            TodoMsg::AddDraft(draft) => {
+                self.todos.add(draft);
+                self.save_todos();
+            }
+            TodoMsg::Edit(id) => {
+                let Some(t) = self.todos.find(&id) else {
+                    return Task::none();
+                };
+                let form = Modal::EditTodo {
+                    title: t.title.clone(),
+                    due: todo::due_field_text(t.due),
+                    error: None,
+                    id,
+                };
+                return self.show_modal(form);
+            }
+            TodoMsg::EditTitle(v) => self.with_todo_edit(|title, _| *title = v),
+            TodoMsg::EditDue(v) => self.with_todo_edit(|_, due| *due = v),
+            TodoMsg::EditSave => self.save_todo_edit(),
         }
         Task::none()
+    }
+
+    /// Changes the open edit dialog's title or due field, clearing its error.
+    fn with_todo_edit(&mut self, f: impl FnOnce(&mut String, &mut String)) {
+        if let Some(Modal::EditTodo {
+            title, due, error, ..
+        }) = &mut self.modal
+        {
+            f(title, due);
+            *error = None;
+        }
+    }
+
+    /// Validates before closing, so a typo in the date doesn't lose the title edit.
+    fn save_todo_edit(&mut self) {
+        let Some(Modal::EditTodo {
+            id,
+            title,
+            due,
+            error,
+        }) = &mut self.modal
+        else {
+            return;
+        };
+
+        match todo::parse_todo_edit(title, due, Local::now().date_naive()) {
+            Err(e) => *error = Some(e),
+            Ok(draft) => {
+                let id = std::mem::take(id);
+                self.modal = None;
+
+                // Deleted while the dialog was open: nothing left to change.
+                if self.todos.edit(&id, draft) {
+                    self.save_todos();
+                }
+            }
+        }
     }
 
     fn add_todo(&mut self) -> Task<Message> {
@@ -216,6 +279,7 @@ impl App {
             self.due_label(t, today)
                 .width(COL_DUE)
                 .align_x(Alignment::End),
+            self.edit_button(t),
             self.delete_button(t),
         ]
         .spacing(12)
@@ -254,6 +318,14 @@ impl App {
             .size(pt(10.0))
             .font(if hot { th::SEMIBOLD } else { Font::DEFAULT })
             .color(if hot { p.due_text } else { p.muted })
+    }
+
+    fn edit_button<'a>(&self, t: &Todo) -> Element<'a, Message> {
+        button(text("Edit").size(pt(10.0)))
+            .padding([5, 10])
+            .style(th::button_style(self.palette, ButtonKind::RowAction))
+            .on_press(Message::Todo(TodoMsg::Edit(t.id.clone())))
+            .into()
     }
 
     fn delete_button<'a>(&self, t: &Todo) -> Element<'a, Message> {
@@ -389,7 +461,7 @@ impl App {
         }
 
         let card = column![
-            row![info, self.delete_button(t)].spacing(8),
+            row![info, self.edit_button(t), self.delete_button(t)].spacing(2),
             moves.align_y(Alignment::Center)
         ]
         .spacing(6);
